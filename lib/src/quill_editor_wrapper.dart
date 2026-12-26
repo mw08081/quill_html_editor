@@ -205,6 +205,15 @@ class QuillHtmlEditorState extends State<QuillHtmlEditor> {
   }
 
   @override
+  void didUpdateWidget(covariant QuillHtmlEditor oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isEnabled != widget.isEnabled || oldWidget.isEditor != widget.isEditor) {
+      isEnabled = widget.isEnabled;
+      if (_editorLoaded) widget.controller.enableEditor(isEnabled);
+    }
+  }
+
+  @override
   void dispose() {
     _webviewController.dispose();
     super.dispose();
@@ -314,8 +323,7 @@ class QuillHtmlEditorState extends State<QuillHtmlEditor> {
                   try {
                     if (widget.controller._changeController != null) {
                       String finalText = "";
-                      String parsedText = QuillEditorController._stripHtmlIfNeeded(map);
-                      if (parsedText.trim() == "") {
+                      if (QuillEditorController._isEmptyHtml(map)) {
                         finalText = "";
                       } else {
                         finalText = map;
@@ -359,8 +367,7 @@ class QuillHtmlEditorState extends State<QuillHtmlEditor> {
                   try {
                     if (widget.controller._changeController != null) {
                       String finalText = "";
-                      String parsedText = QuillEditorController._stripHtmlIfNeeded(map);
-                      if (parsedText.trim() == "") {
+                      if (QuillEditorController._isEmptyHtml(map)) {
                         finalText = "";
                       } else {
                         finalText = map;
@@ -459,20 +466,12 @@ class QuillHtmlEditorState extends State<QuillHtmlEditor> {
   /// [onPageFinished] call when load finished
   Future<void> onPageFinished(int delay) async {
     Future.delayed(const Duration(milliseconds: 100)).then((value) async {
-      _editorLoaded = true;
-      // debugPrint('_editorLoaded $_editorLoaded');
-      if (mounted) {
-        setState(() {});
-      }
+      if (!mounted) return;
+      setState(() => _editorLoaded = true);
       widget.controller.enableEditor(isEnabled);
       if (widget.text != null) {
-        _setHtmlTextToEditor(htmlText: widget.text!);
-
-        if (widget.isEditor) {
-          _bindEditorImgEventOnLoad();
-        } else {
-          _bindViewerImgEventOnLoad();
-        }
+        await _setHtmlTextToEditor(htmlText: widget.text!);
+        if (!mounted) return;
       }
       if (widget.autoFocus == true) {
         widget.controller.focus();
@@ -549,16 +548,6 @@ class QuillHtmlEditorState extends State<QuillHtmlEditor> {
     return await _webviewController.callJsMethod("embedImage", [imgSrc]);
   }
 
-  /// a private method to bind event on image after load
-  Future _bindEditorImgEventOnLoad() async {
-    return await _webviewController.callJsMethod("bindEditorImgEventOnLoad", []);
-  }
-
-  /// a private method to bind event on image after load
-  Future _bindViewerImgEventOnLoad() async {
-    return await _webviewController.callJsMethod("bindViewerImgEventOnLoad", []);
-  }
-
   Future _insertFileBoxToEditor({
     required String src,
     required String name,
@@ -569,7 +558,8 @@ class QuillHtmlEditorState extends State<QuillHtmlEditor> {
 
   /// a private method to enable/disable the editor
   Future _enableTextEditor({required bool isEnabled}) async {
-    return await _webviewController.callJsMethod("enableEditor", [isEnabled]);
+    this.isEnabled = isEnabled;
+    return await _webviewController.callJsMethod("enableEditor", [isEnabled, widget.isEditor]);
   }
 
   /// a private method to enable/disable the editor
@@ -787,11 +777,17 @@ class QuillHtmlEditorState extends State<QuillHtmlEditor> {
          
         </style>
         <style>
-          .ql-video {
-            width: 40%;
-            aspect-ratio: 16 / 9; 
+          .ql-editor iframe.ql-video {
+            width: ${kIsWeb ? "100%" : "40%"};
+            max-width: 100%;
+            height: auto;
+            aspect-ratio: 16 / 9;
             display: block;
+            cursor: auto;
           }
+          .ql-editor iframe.ql-video[width="75%"] { width: 75%; }
+          .ql-editor iframe.ql-video[width="50%"] { width: 50%; }
+          .ql-editor iframe.ql-video[width="25%"] { width: 25%; }
 
          img {
             display: inline-block;
@@ -802,10 +798,21 @@ class QuillHtmlEditorState extends State<QuillHtmlEditor> {
             cursor: pointer;
             transition: width 0.2s;
           }
+          .video-edit-button {
+            position: fixed;
+            z-index: 1059;
+            box-shadow: 0 1px 4px rgba(0,0,0,.2);
+          }
+          .video-edit-button:focus-visible, .floating-panel-btn:focus-visible {
+            outline: 2px solid #1677cc;
+          }
           .floating-panel {
-            position: absolute;
+            position: fixed;
             z-index: 1060;
-            display: block;
+            box-sizing: border-box;
+            max-width: 100vw;
+            max-height: 100vh;
+            overflow: auto;
             font-size: 13px;
             font-family: sans-serif;
             display: none;
@@ -858,6 +865,15 @@ class QuillHtmlEditorState extends State<QuillHtmlEditor> {
           
           .floating-panel button:hover {
             background: #d9d9d9;
+          }
+
+          .floating-panel[data-video="true"] .image-only,
+          .floating-panel[data-video="false"] .video-only {
+            display: none;
+          }
+          @media (max-width: 360px) {
+            .floating-panel-content, .floating-panel-group { flex-wrap: wrap; }
+            .floating-panel-btn { padding: 5px 6px; }
           }
           
           .floating-panel-arrow {
@@ -932,10 +948,11 @@ class QuillHtmlEditorState extends State<QuillHtmlEditor> {
           <div class="floating-panel" id="floatPanel">
             <div class="floating-panel-content">
               <div class="floating-panel-group">
-                <button class="floating-panel-btn" onclick="setWidth(99.7)">100%</button>
+                <button class="floating-panel-btn" onclick="setWidth(100)">100%</button>
                 <button class="floating-panel-btn" onclick="setWidth(75)">75%</button>
                 <button class="floating-panel-btn" onclick="setWidth(50)">50%</button>
-                <button class="floating-panel-btn" onclick="resetWidth()">원래대로</button>
+                <button class="floating-panel-btn video-only" onclick="setWidth(25)">25%</button>
+                <button class="floating-panel-btn image-only" onclick="resetWidth()">원래대로</button>
               </div>
               <div class="floating-panel-group">
                 <button class="floating-panel-btn" onclick="deleteElement()">삭제</button>
@@ -945,78 +962,167 @@ class QuillHtmlEditorState extends State<QuillHtmlEditor> {
 
           <script>
             const floatPanel = document.getElementById('floatPanel');
-            let currentImg = null;
-            let originalWidth = null;
-       
-            window.setWidth = function(percent) {
-              if (currentImg) {
-                // 부모 너비 대비 percent%
-                currentImg.style.width = percent + "%";
-            
-                // 패널 위치 갱신
-                setTimeout(() => {
-                  const rect = currentImg.getBoundingClientRect();
-                  const pageX = rect.left + window.scrollX;
-                  const pageY = rect.top + window.scrollY;
-                  floatPanel.style.left = (pageX + 18) + 'px';
-                  floatPanel.style.top = (pageY + 18) + 'px';
-                }, 220);
-              }
-            };
-            
-            window.resetWidth = function() {
-              const img = document.querySelector('img');
-              const originalWidth = img.getAttribute('data-original-width');
-              if (originalWidth) {
-                img.style.width = originalWidth + 'px'; // 원래 너비로 설정
-              } else {
-                img.style.width = ''; // 없으면 스타일 제거
-              }
+            const videoButtons = new Map();
+            let editorMode = ${widget.isEditor};
+            let selectedMedia = null;
+            let imageAnchor = null;
+
+            function canEditMedia() {
+              return editorMode && quilleditor.isEnabled();
             }
-            
-            window.deleteElement = function() {
-              if(currentImg) {
-                console.log(currentImg);
-                currentImg.parentNode.removeChild(currentImg);
-                currentImg = null;
-                
-                closePanel();
-              }
-            }
-        
-            window.closePanel = function() {
+
+            function closePanel() {
               floatPanel.style.display = 'none';
-              currentImg = null;
-              originalWidth = null;
+              selectedMedia = null;
+              imageAnchor = null;
+              if (window.frameElement) window.parent.document.removeEventListener('pointerdown', closePanel, true);
             }
-        
-            document.addEventListener('click', function(e) {
-              if (
-                floatPanel.style.display === 'flex' &&
-                !(e.target.tagName === 'IMG') &&
-                !floatPanel.contains(e.target)
-              ) {
+
+            function showPanel(media, event) {
+              if (!canEditMedia()) return;
+              closePanel();
+              selectedMedia = media;
+              const video = videoButtons.has(media);
+              floatPanel.dataset.video = String(video);
+              if (!video) {
+                const rect = media.getBoundingClientRect();
+                imageAnchor = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+              }
+              floatPanel.style.display = 'flex';
+              positionPanel();
+              if (window.frameElement) window.parent.document.addEventListener('pointerdown', closePanel, true);
+            }
+
+            function positionPanel() {
+              if (!selectedMedia) return;
+              if (!selectedMedia.isConnected || !canEditMedia()) return closePanel();
+              const button = videoButtons.get(selectedMedia);
+              const rect = (button || selectedMedia).getBoundingClientRect();
+              const width = floatPanel.offsetWidth;
+              const height = floatPanel.offsetHeight;
+              // Flutter can scroll a tall editor partially out of the host viewport.
+              const host = window.frameElement?.getBoundingClientRect();
+              const top = host ? Math.max(0, -host.top) : 0;
+              const bottom = host ? Math.min(window.innerHeight, window.parent.innerHeight - host.top) : window.innerHeight;
+              let x = button ? rect.right - width : rect.left + imageAnchor.x;
+              let y = button ? rect.bottom + 4 : rect.top + imageAnchor.y;
+              if (button) {
+                const video = selectedMedia.getBoundingClientRect();
+                const beside = Math.max(video.right, rect.right) + 4;
+                if (video.height < 160 && beside + width <= window.innerWidth) {
+                  // Leave short players and their control bars unobstructed.
+                  x = beside;
+                  y = rect.top;
+                } else if (y + height > bottom && rect.top - height - 4 >= top) {
+                  y = rect.top - height - 4;
+                }
+              }
+              floatPanel.style.left = Math.max(0, Math.min(x, window.innerWidth - width)) + 'px';
+              floatPanel.style.top = Math.max(top, Math.min(y, bottom - height)) + 'px';
+            }
+
+            function editVideo(change) {
+              if (!canEditMedia() || !quilleditor.root.contains(selectedMedia)) return;
+              const video = Quill.find(selectedMedia);
+              if (!(video instanceof ResponsiveVideo)) return;
+              quilleditor.history.cutoff();
+              change(quilleditor.getIndex(video));
+              quilleditor.history.cutoff();
+              scheduleLayout();
+            }
+
+            function setWidth(percent) {
+              if (!selectedMedia || !canEditMedia()) return;
+              if (videoButtons.has(selectedMedia)) {
+                editVideo(index => quilleditor.formatText(index, 1, 'width', videoWidth(percent + '%'), Quill.sources.USER));
+              } else {
+                selectedMedia.style.width = (percent === 100 ? 99.7 : percent) + '%';
+                imageAnchor = { x: 18, y: 18 };
+                positionPanel();
+              }
+            }
+
+            function resetWidth() {
+              if (!canEditMedia() || !imageAnchor) return;
+              const originalWidth = selectedMedia.getAttribute('data-original-width');
+              selectedMedia.style.width = originalWidth ? originalWidth + 'px' : '';
+            }
+
+            function deleteElement() {
+              if (!selectedMedia || !canEditMedia()) return;
+              if (videoButtons.has(selectedMedia)) {
+                editVideo(index => {
+                  closePanel();
+                  quilleditor.deleteText(index, 1, Quill.sources.USER);
+                  quilleditor.setSelection(Math.min(index, quilleditor.getLength() - 1), 0, Quill.sources.SILENT);
+                });
+              } else {
+                selectedMedia.remove();
                 closePanel();
               }
+            }
+
+            document.addEventListener('click', event => {
+              if (!floatPanel.contains(event.target) && !event.target.closest('.video-edit-button')) closePanel();
             });
-        
-            // window 크기 변경 시 패널 닫기
-            window.addEventListener('resize', function() {
-              closePanel();
+            document.addEventListener('keydown', event => {
+              if (event.key === 'Escape') closePanel();
             });
-          </script>
-        
-        
-         <script>
-           const resizeObserver = new ResizeObserver(entries =>{
-            ///console.log("Offset height has changed:", (entries[0].target.clientHeight).toString())
-                if($kIsWeb) {
-                  EditorResizeCallback((entries[0].target.clientHeight).toString());
+            window.addEventListener('pagehide', closePanel);
+            window.addEventListener('blur', closePanel);
+
+            // Buttons are siblings of the editor, so neither UI nor positioning styles
+            // enter Quill's HTML. Keep one button per live frame, including after undo.
+            function syncVideoButtons() {
+              for (const [frame, button] of videoButtons) {
+                if (canEditMedia() && quilleditor.root.contains(frame)) continue;
+                if (selectedMedia === frame) closePanel();
+                button.remove();
+                videoButtons.delete(frame);
+              }
+              if (!canEditMedia()) return closePanel();
+              if (!$kIsWeb) return;
+              for (const frame of quilleditor.root.querySelectorAll('iframe.ql-video')) {
+                if (videoButtons.has(frame)) continue;
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'video-edit-button floating-panel-btn';
+                button.textContent = '편집';
+                button.setAttribute('aria-label', '동영상 크기 조절 및 삭제');
+                button.onclick = () => selectedMedia === frame ? closePanel() : showPanel(frame);
+                document.body.appendChild(button);
+                videoButtons.set(frame, button);
+              }
+            }
+
+            let layoutPending = false;
+            let lastHeight = -1;
+            function scheduleLayout() {
+              if (layoutPending) return;
+              layoutPending = true;
+              requestAnimationFrame(() => {
+                layoutPending = false;
+                for (const [frame, button] of videoButtons) {
+                  const rect = frame.getBoundingClientRect();
+                  const small = rect.height < 90 && rect.right + button.offsetWidth + 4 <= window.innerWidth;
+                  const left = small ? rect.right + 4 : rect.right - button.offsetWidth - 6;
+                  button.style.left = Math.max(0, left) + 'px';
+                  button.style.top = (rect.top + 6) + 'px';
+                }
+                positionPanel();
+                const height = Math.ceil(quillContainer.getBoundingClientRect().height);
+                if (height === lastHeight) return;
+                lastHeight = height;
+                if ($kIsWeb) {
+                  EditorResizeCallback(String(height));
                 } else {
-                  EditorResizeCallback.postMessage((entries[0].target.clientHeight).toString());
-                }            
-            })
-            resizeObserver.observe(document.body)
+                  EditorResizeCallback.postMessage(String(height));
+                }
+              });
+            }
+
+            window.addEventListener('resize', scheduleLayout);
+            document.addEventListener('scroll', scheduleLayout, true);
           </script>
          <script>
           let isTextSelectionInProgress = false;
@@ -1353,6 +1459,8 @@ window.addEventListener('touchmove', handleTouchMove, { passive: true });
             // create an observer instance
             var tempText = "";
             var observer = new MutationObserver(function(mutations) {
+                 if (mutations.some(change => change.type === 'childList')) syncVideoButtons();
+                 scheduleLayout();
                  var text = quilleditor.root.innerHTML; 
                  if(text != tempText){
                      tempText = text;
@@ -1361,8 +1469,8 @@ window.addEventListener('touchmove', handleTouchMove, { passive: true });
                      } else {
                         OnTextChanged.postMessage(text);
                      }
-                     onRangeChanged(); 
-                     quilleditor.focus();
+                     if (!$kIsWeb || quilleditor.hasFocus()) onRangeChanged();
+                     if (!$kIsWeb) quilleditor.focus();
                  }
             });
 
@@ -1377,6 +1485,43 @@ window.addEventListener('touchmove', handleTouchMove, { passive: true });
           
            const Image = Quill.import('formats/image');
            Quill.register(Image, true);
+
+           // The bundled Video already maps width to Delta attributes and back.
+           // Limit that format on Web, including content imported from HTML or Delta.
+           const videoWidths = ['100%', '75%', '50%', '25%'];
+           function videoWidth(value) {
+             return videoWidths.includes(value) ? value : '100%';
+           }
+
+           class ResponsiveVideo extends Quill.import('formats/video') {
+             static create(value) {
+               const frame = super.create(value);
+               frame.setAttribute('width', '100%');
+               return frame;
+             }
+
+             static sanitize(value) {
+               // Link.sanitize below is permissive. Never use script/data URLs as players.
+               try {
+                 const url = new URL(value, document.baseURI);
+                 if (typeof value === 'string' && value.trim() &&
+                     (url.protocol === 'https:' || url.protocol === 'http:')) {
+                   return super.sanitize(value);
+                 }
+               } catch (_) {}
+               return 'about:blank';
+             }
+
+             static formats(frame) {
+               return { width: videoWidth(frame.getAttribute('width')) };
+             }
+
+             format(name, value) {
+               if (name === 'height') return;
+               super.format(name, name === 'width' ? videoWidth(value) : value);
+             }
+           }
+           if ($kIsWeb) Quill.register(ResponsiveVideo, true);
 
            //// to accept all link formats 
            var Link = Quill.import('formats/link');
@@ -1465,7 +1610,12 @@ window.addEventListener('touchmove', handleTouchMove, { passive: true });
             
           
             const table = quilleditor.getModule('table');
-            quilleditor.enable($isEnabled);
+            enableEditor($isEnabled);
+            bindEditorImgEventOnLoad();
+            const resizeObserver = new ResizeObserver(scheduleLayout);
+            resizeObserver.observe(quillContainer);
+            quilleditor.root.addEventListener('load', scheduleLayout, true);
+            scheduleLayout();
         
            applyGoogleKeyboardWorkaround(quilleditor);
             
@@ -1484,7 +1634,8 @@ window.addEventListener('touchmove', handleTouchMove, { passive: true });
             });
             
             quilleditor.on('selection-change', function(range, oldRange, source)  {
-             /// console.log('selection changed');
+              // Do not reclaim focus from an iframe when the editor loses selection.
+              if ($kIsWeb && !range) return;
               onRangeChanged();
               if($kIsWeb){
               OnSelectionChanged(getSelectionRange());
@@ -1624,26 +1775,14 @@ window.addEventListener('touchmove', handleTouchMove, { passive: true });
             }
             
             function setHtmlText(htmlString) {
-            try{
-               quilleditor.enable(false);
-               quilleditor.clipboard.dangerouslyPasteHTML(htmlString);   
-            }catch(e){
-               console.log('setHtmlText', e);
-            }
-             setTimeout(() =>   quilleditor.enable($isEnabled), 10);  
+              closePanel();
+              quilleditor.clipboard.dangerouslyPasteHTML(htmlString);
               return '';
             }
-            
-          
-            function setDeltaContent(deltaMap) {   
-              try{
-                  quilleditor.enable(false);
-                  const obj = JSON.parse(deltaMap);
-                  quilleditor.setContents(obj);
-                }catch(e){
-                  console.log('setDeltaContent', e);
-                }
-               setTimeout(() =>   quilleditor.enable($isEnabled), 10);  
+
+            function setDeltaContent(deltaMap) {
+              closePanel();
+              quilleditor.setContents(JSON.parse(deltaMap));
               return '';
             }
             
@@ -1708,10 +1847,22 @@ window.addEventListener('touchmove', handleTouchMove, { passive: true });
             }
             
             function embedVideo(videoUrl) {
-              var range = quilleditor.getSelection(true);
-              if(range) {
+              if ($kIsWeb && (!canEditMedia() || ResponsiveVideo.sanitize(videoUrl) === 'about:blank')) return '';
+              const range = quilleditor.getSelection(true);
+              if (!range) return '';
+              if (!$kIsWeb) {
                 quilleditor.insertEmbed(range.index, 'video', videoUrl);
+                return '';
               }
+              quilleditor.history.cutoff();
+              quilleditor.insertEmbed(range.index, 'video', videoUrl, Quill.sources.USER);
+              // A block embed splits an existing paragraph before inserting the frame.
+              const [line] = quilleditor.getLine(range.index);
+              const video = line instanceof ResponsiveVideo ? line : line.next;
+              if (video instanceof ResponsiveVideo) {
+                quilleditor.setSelection(quilleditor.getIndex(video) + 1, 0, Quill.sources.SILENT);
+              }
+              quilleditor.history.cutoff();
               return '';
             }
             
@@ -1752,64 +1903,26 @@ window.addEventListener('touchmove', handleTouchMove, { passive: true });
               //window.parent.postMessage('GetEmbeddedImageHeight', '*');
             
             
-              img.addEventListener('click', function(e) {
-                  e.stopPropagation();
-                  currentImg = this;
-                  
-                  // 최초 클릭 시, 원본 너비 기억
-                  if(!currentImg.hasAttribute('data-original-width')) {
-                    currentImg.setAttribute('data-original-width', currentImg.naturalWidth);
-                  }
-                  originalWidth = parseInt(currentImg.getAttribute('data-original-width')) || currentImg.width;
-          
-                  // 현재 클릭 위치
-                  floatPanel.style.display = 'flex';
-                  floatPanel.style.left = e.pageX + 'px';
-                  floatPanel.style.top = e.pageY + 'px';
-                });
             }
-            
-            
-            // 커스텀 코드
+
+            // Delegate once so HTML replacement and undo do not duplicate listeners.
             function bindEditorImgEventOnLoad() {
-              document.addEventListener('click', function(e) {
-                
-                const img = e.target.closest('img');
+              quilleditor.root.addEventListener('click', event => {
+                const img = event.target.closest('img');
                 if (!img) return;
-            
-                e.stopPropagation();
-                currentImg = img;
-            
-                if (!currentImg.hasAttribute('data-original-width')) {
-                  const naturalW = currentImg.naturalWidth;
-                  currentImg.setAttribute('data-original-width', naturalW > 0 ? naturalW : currentImg.width);
+                event.stopPropagation();
+                if (!editorMode) {
+                  const src = img.getAttribute('src');
+                  if ($kIsWeb && src) OnClickImageInViewer(src);
+                  return;
                 }
-                
-                originalWidth = parseInt(currentImg.getAttribute('data-original-width'));
-            
-                floatPanel.style.display = 'flex';
-                floatPanel.style.left = e.pageX + 'px';
-                floatPanel.style.top = e.pageY + 'px';
-              });
-            } 
-            
-            function bindViewerImgEventOnLoad() {
-              document.addEventListener('click', function(e) {
-                
-                const img = e.target.closest('img');
-                if (!img) return;
-            
-                const src = img.getAttribute('src');
-                if (src) {
-                  if($kIsWeb) {
-                      OnClickImageInViewer(src);
-                  } else {
-                      //OnClickImageInViewer.postMessage(src);
-                  }
+                if (!canEditMedia()) return;
+                if (!img.hasAttribute('data-original-width')) {
+                  img.setAttribute('data-original-width', img.naturalWidth || img.width);
                 }
-                  
+                showPanel(img, event);
               });
-            } 
+            }
             
             
             // 파일아이콘 삽입을 위한 테스트 코드 (개발중)..
@@ -1848,8 +1961,11 @@ window.addEventListener('touchmove', handleTouchMove, { passive: true });
             }
 
             
-            function enableEditor(isEnabled) {
-              quilleditor.enable(isEnabled);
+            function enableEditor(isEnabled, isEditor = editorMode) {
+              editorMode = isEditor;
+              quilleditor.enable(isEnabled && (editorMode || !$kIsWeb));
+              syncVideoButtons();
+              scheduleLayout();
               return '';
             }
             
@@ -2137,9 +2253,10 @@ class QuillEditorController {
     _editorLoadedController?.close();
   }
 
-  /// it is a regex method to remove the tags and replace them with empty space
-  static String _stripHtmlIfNeeded(String text) {
-    return text.replaceAll(RegExp(r'<[^>]*>|&[^;]+;'), ' ');
+  // A video-only post still has content even when it has no visible text.
+  static bool _isEmptyHtml(String text) {
+    if (kIsWeb && text.contains('<iframe class="ql-video')) return false;
+    return text.replaceAll(RegExp(r'<[^>]*>|&[^;]+;'), ' ').trim().isEmpty;
   }
 
   ///  [undo] method to undo the changes in editor
