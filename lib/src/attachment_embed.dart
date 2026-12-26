@@ -47,6 +47,43 @@ const attachmentStyles = r'''
   font-size: 12px;
   color: #747d89;
 }
+.ql-attachment .attachment-progress {
+  display: block;
+  height: 4px;
+  margin: 9px 0 6px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: #E2E8F0;
+}
+.ql-attachment .attachment-progress::before {
+  content: '';
+  display: block;
+  height: 100%;
+  width: 33.333%;
+  border-radius: inherit;
+  background: #4361EE;
+  animation: attachment-slide 1.4s linear infinite;
+}
+@keyframes attachment-slide {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(300%); }
+}
+.ql-attachment .attachment-cancel {
+  flex: none;
+  pointer-events: auto;
+  cursor: pointer;
+  white-space: nowrap;
+  padding: 0 11px;
+  min-height: 32px;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  background: #fff;
+  color: #334155;
+  font: inherit;
+  font-size: 13px;
+}
+.ql-attachment .attachment-cancel:hover { background: #f1f5f9; border-color: #94a3b8; }
+.ql-attachment .attachment-cancel:focus-visible { outline: 2px solid #4361EE; outline-offset: 2px; }
 .ql-editor span.ql-attachment[role="button"] { cursor: pointer; }
 .ql-editor span.ql-attachment[role="button"]:hover {
   background: #f7f9fc;
@@ -69,6 +106,12 @@ const attachmentStyles = r'''
 const attachmentScript = r'''
 const attachmentSelector = 'span.ql-attachment';
 let verifiedAttachments = new Map();
+let downloadingAttachmentId = null;
+let canCancelDownload = false;
+
+function isDownloadingAttachment(id) {
+  return !editorMode && id === downloadingAttachmentId && verifiedAttachments.has(id);
+}
 
 function attachmentValue(input) {
   if (!input || typeof input.id !== 'string' || typeof input.name !== 'string') return null;
@@ -141,6 +184,8 @@ function attachmentSize(bytes) {
 function renderAttachment(node, content) {
   const stored = storedAttachment(node);
   const { name, size } = verifiedAttachments.get(stored.id) || stored;
+  const downloading = isDownloadingAttachment(stored.id);
+  const hadFocus = node.contains(document.activeElement);
   const info = document.createElement('span');
   info.className = 'attachment-info';
   const label = document.createElement('span');
@@ -156,7 +201,13 @@ function renderAttachment(node, content) {
     label.append(extension);
   }
   info.append(label);
-  if (size != null) {
+  if (downloading) {
+    const progress = document.createElement('span');
+    progress.className = 'attachment-progress';
+    progress.setAttribute('role', 'progressbar');
+    progress.setAttribute('aria-label', name + ' 다운로드');
+    info.append(progress);
+  } else if (size != null) {
     const caption = document.createElement('span');
     caption.className = 'attachment-size';
     caption.textContent = attachmentSize(size);
@@ -165,20 +216,51 @@ function renderAttachment(node, content) {
   node.title = name;
   content.replaceChildren(
     attachmentIcon('M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z M14 2v6h6 M8 13h8 M8 17h5', 26),
-    info,
-    attachmentIcon('M12 3v12 M7 10l5 5 5-5 M4 16v4h16v-4', 22)
+    info
   );
+  if (!downloading) {
+    content.append(attachmentIcon('M12 3v12 M7 10l5 5 5-5 M4 16v4h16v-4', 22));
+  } else if (canCancelDownload) {
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'attachment-cancel';
+    cancel.textContent = '취소';
+    cancel.setAttribute('aria-label', name + ' 다운로드 취소');
+    content.append(cancel);
+  }
   updateAttachmentRole(node);
+  if (hadFocus && !canEditMedia()) {
+    const target = downloading ? content.querySelector('.attachment-cancel') : node;
+    target?.focus({ preventScroll: true });
+  }
+}
+
+function setDownloadingAttachmentId(id, canCancel) {
+  const previous = downloadingAttachmentId;
+  downloadingAttachmentId = id;
+  canCancelDownload = canCancel;
+  for (const node of quilleditor.root.querySelectorAll(attachmentSelector)) {
+    const current = node.dataset.attachmentId;
+    if ((current === previous || current === id) && verifiedAttachments.has(current)) {
+      renderAttachment(node, Quill.find(node).contentNode);
+    }
+  }
 }
 
 function setAttachmentMetadata(json) {
+  const previous = verifiedAttachments;
   verifiedAttachments = new Map();
   for (const [id, metadata] of Object.entries(JSON.parse(json))) {
     const value = attachmentValue({ ...metadata, id });
     if (value) verifiedAttachments.set(id, value);
   }
   for (const node of quilleditor.root.querySelectorAll(attachmentSelector)) {
-    renderAttachment(node, Quill.find(node).contentNode);
+    const id = node.dataset.attachmentId;
+    const before = previous.get(id);
+    const after = verifiedAttachments.get(id);
+    if (before?.name !== after?.name || before?.size !== after?.size) {
+      renderAttachment(node, Quill.find(node).contentNode);
+    }
   }
 }
 
@@ -238,7 +320,7 @@ let attachmentDelete = null;
 let lastCaret = 0;
 
 function updateAttachmentRole(node) {
-  if (canEditMedia()) {
+  if (canEditMedia() || isDownloadingAttachment(node.dataset.attachmentId)) {
     node.removeAttribute('role');
     node.removeAttribute('tabindex');
   } else {
@@ -347,15 +429,25 @@ function installAttachments() {
     if (!node) return;
     event.preventDefault();
     event.stopPropagation();
-    if (canEditMedia()) selectAttachment(node);
-    else OnAttachmentTap(node.dataset.attachmentId);
+    const id = node.dataset.attachmentId;
+    if (canEditMedia()) {
+      selectAttachment(node);
+    } else if (isDownloadingAttachment(id)) {
+      if (canCancelDownload && event.target.closest('.attachment-cancel')) OnAttachmentCancel(id);
+    } else {
+      OnAttachmentTap(id);
+    }
   }, true);
   root.addEventListener('keydown', event => {
-    if (canEditMedia() || !event.target.matches(attachmentSelector)) return;
-    if (event.key !== 'Enter' && event.key !== ' ') return;
-    event.preventDefault();
+    if (canEditMedia() || (event.key !== 'Enter' && event.key !== ' ')) return;
+    const node = event.target.closest(attachmentSelector);
+    if (!node) return;
     event.stopPropagation();
-    if (!event.repeat) OnAttachmentTap(event.target.dataset.attachmentId);
+    // Let the native button generate exactly one click, without Quill handling the key.
+    if (!event.repeat && event.target.matches('.attachment-cancel')) return;
+    event.preventDefault();
+    const id = node.dataset.attachmentId;
+    if (!event.repeat && !isDownloadingAttachment(id)) OnAttachmentTap(id);
   }, true);
 }
 ''';

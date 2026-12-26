@@ -2,6 +2,7 @@
 // ignore_for_file: avoid_web_libraries_in_flutter
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:html' as html;
 import 'dart:js_util' as js;
 
@@ -175,6 +176,105 @@ Future<void> _run() async {
   _check((await viewer.getAttachmentIds()).single == 'b', 'Lost initial attachment');
   verified.click();
   _check(!_canDelete && taps.join(',') == 'b,b', 'Viewer callbacks: $taps');
+  await _testDownloads();
+  viewer.dispose();
+}
+
+// Rebuild the same narrow viewer so updates go through didUpdateWidget.
+Future<void> _testDownloads() async {
+  const a =
+      '<p><span class="ql-attachment" data-attachment-id="a" data-file-name="a.xlsx" data-file-size="1"></span></p>';
+  const b = '<p><span class="ql-attachment" data-attachment-id="b" data-file-name="b.pdf"></span></p>';
+  const body = '$a$b$a';
+  const files = {
+    'a': AttachmentMetadata(fileName: '아주 긴 한글 파일 이름이 들어간 실습자료.xlsx', fileSize: 2048),
+    'b': AttachmentMetadata(fileName: '크기 미상.pdf'),
+  };
+  final controller = QuillEditorController();
+  final ready = Completer<void>();
+  final taps = <String>[];
+  final cancels = <String>[];
+
+  Future<void> show(
+    String? id, {
+    Map<String, AttachmentMetadata> verified = files,
+    bool cancellable = true,
+    bool editor = false,
+    bool enabled = false,
+  }) async {
+    runApp(MaterialApp(
+      home: Scaffold(
+        body: SingleChildScrollView(
+          child: SizedBox(
+            width: 270,
+            child: QuillHtmlEditor(
+              controller: controller,
+              text: body,
+              minHeight: 100,
+              isEditor: editor,
+              isEnabled: enabled,
+              verifiedAttachments: verified,
+              downloadingAttachmentId: id,
+              onAttachmentTap: taps.add,
+              onAttachmentCancel: cancellable ? cancels.add : null,
+              onEditorCreated: () {
+                if (!ready.isCompleted) ready.complete();
+              },
+            ),
+          ),
+        ),
+      ),
+    ));
+    await ready.future.timeout(const Duration(seconds: 20));
+    await _settle();
+  }
+
+  bool active(html.Element card) => card.querySelector('.attachment-progress[role="progressbar"]') != null;
+  const button = 'button.attachment-cancel';
+  await show('a');
+  final cards = _cards;
+  final height = _editor.querySelector('.ql-editor')!.offsetHeight;
+  final delta = jsonEncode(await controller.getDelta());
+  _check(cards.length == 3 && active(cards.first) && !active(cards[1]) && active(cards.last), 'Initial A/B/A');
+  _check(cards.first.querySelector('.attachment-size') == null && await controller.getText() == body, 'Active HTML');
+  _check(cards.first.querySelector('.attachment-extension')!.text == '.xlsx', 'Missing extension');
+  _check(cards.first.scrollWidth <= cards.first.clientWidth, 'Narrow card overflow');
+  final cancel = cards.first.querySelector(button)!;
+  final rect = cancel.getBoundingClientRect();
+  final hit = js.callMethod(_editor, 'elementFromPoint', [rect.left.round() + 5, rect.top.round() + 5]);
+  _check(hit == cancel && cancel.text == '취소' && cancel.tabIndex == 0, 'Inaccessible cancel button');
+  cards.first.click();
+  cancel.click();
+  cards[1].click();
+  _check(taps.join(',') == 'b' && cancels.join(',') == 'a' && active(cards.first), 'Events: $taps / $cancels');
+
+  await show('a', cancellable: false);
+  cards.last.click();
+  _check(active(cards.last) && _editor.querySelector(button) == null && taps.length == 1, 'No cancel handler');
+  await show('a', verified: const {});
+  _check(!cards.any(active), 'Unverified progress');
+  await show('a');
+  _check(active(cards.last) && cards.last.querySelector(button) != null, 'Metadata refresh');
+  await show('b');
+  _check(!active(cards.first) && active(cards[1]) && !active(cards.last), 'Switch to file of unknown size');
+  cards[1].querySelector(button)!.click();
+  _check(cancels.join(',') == 'a,b' && taps.length == 1, 'Cancel after switching IDs');
+
+  await show(null);
+  _check(!cards.any(active) && _editor.querySelector(button) == null, 'Progress after reset');
+  _check(cards.first.querySelector('.attachment-size')!.text == '2.00 KB', 'Size not restored');
+  _check(cards[1].querySelector('.attachment-size') == null, 'Unknown size after reset');
+  _check(_cards.first == cards.first && _editor.querySelector('.ql-editor')!.offsetHeight == height, 'Layout changed');
+  cards.first.click();
+  _check(taps.join(',') == 'b,a', 'Tap after reset');
+  _check(await controller.getText() == body && jsonEncode(await controller.getDelta()) == delta, 'Document changed');
+
+  await show('a');
+  await show('a', editor: true);
+  _check(!cards.any(active), 'Download UI in disabled editor');
+  await show('a', editor: true, enabled: true);
+  cards.first.click();
+  _check(!cards.any(active) && _canDelete && taps.length == 2, 'Editor selection after download');
 }
 
 Future<void> main() async {

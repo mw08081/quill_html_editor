@@ -54,6 +54,8 @@ class QuillHtmlEditor extends StatefulWidget {
     this.onPasteImage,
     this.onClickImageInViewer,
     this.onAttachmentTap,
+    this.downloadingAttachmentId,
+    this.onAttachmentCancel,
     this.onAttachmentsChanged,
     this.verifiedAttachments = const {},
     this.padding = EdgeInsets.zero,
@@ -117,6 +119,17 @@ class QuillHtmlEditor extends StatefulWidget {
 
   /// Web only. The host must authorize this ID before starting a download.
   final ValueChanged<String>? onAttachmentTap;
+
+  /// Web viewer only. Shows progress on all verified cards with this ID.
+  /// Set to null when the host finishes or cancels the download.
+  final String? downloadingAttachmentId;
+
+  /// Requests cancellation without clearing [downloadingAttachmentId].
+  /// Omit this callback to show progress without a cancel button.
+  final ValueChanged<String>? onAttachmentCancel;
+
+  String? get _viewerDownloadId => isEditor ? null : downloadingAttachmentId;
+  bool get _canCancelDownload => _viewerDownloadId != null && onAttachmentCancel != null;
 
   /// Ordered IDs, including repeated occurrences. Removal is not a storage operation.
   final ValueChanged<List<String>>? onAttachmentsChanged;
@@ -236,12 +249,18 @@ class QuillHtmlEditorState extends State<QuillHtmlEditor> {
   @override
   void didUpdateWidget(covariant QuillHtmlEditor oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (kIsWeb && _editorLoaded && oldWidget.verifiedAttachments != widget.verifiedAttachments) {
-      _updateAttachmentMetadata();
-    }
     if (oldWidget.isEnabled != widget.isEnabled || oldWidget.isEditor != widget.isEditor) {
       isEnabled = widget.isEnabled;
       if (_editorLoaded) widget.controller.enableEditor(isEnabled);
+    }
+    if (kIsWeb && _editorLoaded) {
+      if (oldWidget.verifiedAttachments != widget.verifiedAttachments) {
+        _updateAttachmentMetadata();
+      }
+      if (oldWidget._viewerDownloadId != widget._viewerDownloadId ||
+          oldWidget._canCancelDownload != widget._canCancelDownload) {
+        _updateAttachmentDownload();
+      }
     }
   }
 
@@ -470,6 +489,15 @@ class QuillHtmlEditorState extends State<QuillHtmlEditor> {
               ),
             if (kIsWeb)
               DartCallback(
+                name: 'OnAttachmentCancel',
+                callBack: (id) {
+                  if (id == widget._viewerDownloadId && widget.verifiedAttachments.containsKey(id)) {
+                    widget.onAttachmentCancel?.call(id as String);
+                  }
+                },
+              ),
+            if (kIsWeb)
+              DartCallback(
                 name: 'OnAttachmentsChanged',
                 callBack: (ids) => widget.onAttachmentsChanged?.call(List<String>.from(jsonDecode(ids))),
               ),
@@ -513,6 +541,10 @@ class QuillHtmlEditorState extends State<QuillHtmlEditor> {
       widget.controller.enableEditor(isEnabled);
       if (kIsWeb && widget.verifiedAttachments.isNotEmpty) {
         await _updateAttachmentMetadata();
+        if (!mounted) return;
+      }
+      if (kIsWeb && widget._viewerDownloadId != null) {
+        await _updateAttachmentDownload();
         if (!mounted) return;
       }
       if (widget.text != null) {
@@ -599,6 +631,13 @@ class QuillHtmlEditorState extends State<QuillHtmlEditor> {
       (id, info) => MapEntry(id, {'name': info.fileName, 'size': info.fileSize}),
     );
     await _webviewController.callJsMethod('setAttachmentMetadata', [jsonEncode(metadata)]);
+  }
+
+  Future<void> _updateAttachmentDownload() async {
+    await _webviewController.callJsMethod(
+      'setDownloadingAttachmentId',
+      [widget._viewerDownloadId, widget._canCancelDownload],
+    );
   }
 
   Future<void> _insertAttachment(String id, String name, int? size, int? index) async {
