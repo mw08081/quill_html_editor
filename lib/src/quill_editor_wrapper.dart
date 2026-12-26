@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:quill_html_editor/quill_html_editor.dart';
+import 'package:quill_html_editor/src/attachment_embed.dart';
 import 'package:quill_html_editor/src/utils/hex_color.dart';
 import 'package:quill_html_editor/src/utils/string_util.dart';
 import 'package:quill_html_editor/src/widgets/edit_table_drop_down.dart';
@@ -18,6 +19,19 @@ import 'package:quill_html_editor/src/widgets/webviewx/src/webviewx_plus.dart';
 /// operations or data fetching, allowing you to display a loading indicator or
 /// any other UI element during the loading process.
 typedef LoadingBuilder = Widget Function(BuildContext context);
+
+/// Display information verified by the host application for a stored attachment.
+@immutable
+class AttachmentMetadata {
+  /// A display name and an optional byte count supplied by the application.
+  const AttachmentMetadata({required this.fileName, this.fileSize});
+
+  /// The original base name including the extension.
+  final String fileName;
+
+  /// Bytes, or null for a legacy file with unknown size.
+  final int? fileSize;
+}
 
 ///[QuillHtmlEditor] widget to display the quill editor,
 class QuillHtmlEditor extends StatefulWidget {
@@ -37,6 +51,9 @@ class QuillHtmlEditor extends StatefulWidget {
     this.onSelectionChanged,
     this.onPasteImage,
     this.onClickImageInViewer,
+    this.onAttachmentTap,
+    this.onAttachmentsChanged,
+    this.verifiedAttachments = const {},
     this.padding = EdgeInsets.zero,
     this.hintTextPadding = EdgeInsets.zero,
     this.hintTextAlign = TextAlign.start,
@@ -95,6 +112,16 @@ class QuillHtmlEditor extends StatefulWidget {
   /// [onClickImageInViewer] callback function that trigger on Click image on viewer(not editor == (isEditor ==
   /// false))
   final Function(String)? onClickImageInViewer;
+
+  /// Web only. The host must authorize this ID before starting a download.
+  final ValueChanged<String>? onAttachmentTap;
+
+  /// Ordered IDs, including repeated occurrences. Removal is not a storage operation.
+  final ValueChanged<List<String>>? onAttachmentsChanged;
+
+  /// Server-confirmed display metadata keyed by ID. Supply a new map to refresh it.
+  /// This affects the rendered labels only, without rewriting the document or history.
+  final Map<String, AttachmentMetadata> verifiedAttachments;
 
   ///[backgroundColor] to set the background color of the editor
   final Color backgroundColor;
@@ -207,6 +234,9 @@ class QuillHtmlEditorState extends State<QuillHtmlEditor> {
   @override
   void didUpdateWidget(covariant QuillHtmlEditor oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (kIsWeb && _editorLoaded && oldWidget.verifiedAttachments != widget.verifiedAttachments) {
+      _updateAttachmentMetadata();
+    }
     if (oldWidget.isEnabled != widget.isEnabled || oldWidget.isEditor != widget.isEditor) {
       isEnabled = widget.isEnabled;
       if (_editorLoaded) widget.controller.enableEditor(isEnabled);
@@ -431,6 +461,16 @@ class QuillHtmlEditorState extends State<QuillHtmlEditor> {
                   }
                 }),
 
+            if (kIsWeb)
+              DartCallback(
+                name: 'OnAttachmentTap',
+                callBack: (id) => widget.onAttachmentTap?.call(id as String),
+              ),
+            if (kIsWeb)
+              DartCallback(
+                name: 'OnAttachmentsChanged',
+                callBack: (ids) => widget.onAttachmentsChanged?.call(List<String>.from(jsonDecode(ids))),
+              ),
             DartCallback(
                 name: 'OnClickImageInViewer',
                 callBack: (src) {
@@ -469,6 +509,10 @@ class QuillHtmlEditorState extends State<QuillHtmlEditor> {
       if (!mounted) return;
       setState(() => _editorLoaded = true);
       widget.controller.enableEditor(isEnabled);
+      if (kIsWeb && widget.verifiedAttachments.isNotEmpty) {
+        await _updateAttachmentMetadata();
+        if (!mounted) return;
+      }
       if (widget.text != null) {
         await _setHtmlTextToEditor(htmlText: widget.text!);
         if (!mounted) return;
@@ -548,12 +592,24 @@ class QuillHtmlEditorState extends State<QuillHtmlEditor> {
     return await _webviewController.callJsMethod("embedImage", [imgSrc]);
   }
 
-  Future _insertFileBoxToEditor({
-    required String src,
-    required String name,
-    int? index,
-  }) async {
-    return await _webviewController.callJsMethod("printLog", []);
+  Future<void> _updateAttachmentMetadata() async {
+    final metadata = widget.verifiedAttachments.map(
+      (id, info) => MapEntry(id, {'name': info.fileName, 'size': info.fileSize}),
+    );
+    await _webviewController.callJsMethod('setAttachmentMetadata', [jsonEncode(metadata)]);
+  }
+
+  Future<void> _insertAttachment(String id, String name, int? size, int? index) async {
+    if (!widget.isEditor || !isEnabled) return;
+    final inserted = await _webviewController.callJsMethod('insertAttachment', [id, name, size, index]);
+    if (inserted != true) {
+      throw ArgumentError('Expected an opaque attachment ID, a file name and an optional non-negative byte count.');
+    }
+  }
+
+  Future<List<String>> _getAttachmentIds() async {
+    final json = await _webviewController.callJsMethod('getAttachmentIds', []);
+    return List<String>.from(jsonDecode(json));
   }
 
   /// a private method to enable/disable the editor
@@ -911,35 +967,7 @@ class QuillHtmlEditorState extends State<QuillHtmlEditor> {
         </style>
    
         <style>
-            .file-box {
-                display: flex;
-                align-items: center;
-                width: 300px;
-                height: 60px;
-                border: 2px solid #ddd;
-                border-radius: 8px;
-                padding: 12px 16px;
-                background: #f9f9f9;
-                box-shadow: 0 2px 4px rgba(0,0,0,0.1);
-                font-family: -apple-system, BlinkMacSystemFont, sans-serif;
-            }
-            .file-box:hover {
-                background: #f0f0f0;
-                border-color: #bbb;
-                cursor: pointer;
-            }
-            .file-icon {
-                width: 36px;
-                height: 36px;
-                margin-right: 12px;
-                flex-shrink: 0;
-            }
-            .file-name {
-                font-weight: 500;
-                color: #333;
-                font-size: 14px;
-                margin: 0;
-            }
+          ${kIsWeb ? attachmentStyles : ''}
         </style>
    
         </head>
@@ -972,6 +1000,7 @@ class QuillHtmlEditorState extends State<QuillHtmlEditor> {
             }
 
             function closePanel() {
+              if ($kIsWeb) clearAttachmentSelection();
               floatPanel.style.display = 'none';
               selectedMedia = null;
               imageAnchor = null;
@@ -1110,6 +1139,7 @@ class QuillHtmlEditorState extends State<QuillHtmlEditor> {
                   button.style.top = (rect.top + 6) + 'px';
                 }
                 positionPanel();
+                if ($kIsWeb) positionAttachmentDelete();
                 const height = Math.ceil(quillContainer.getBoundingClientRect().height);
                 if (height === lastHeight) return;
                 lastHeight = height;
@@ -1461,7 +1491,7 @@ window.addEventListener('touchmove', handleTouchMove, { passive: true });
             var observer = new MutationObserver(function(mutations) {
                  if (mutations.some(change => change.type === 'childList')) syncVideoButtons();
                  scheduleLayout();
-                 var text = quilleditor.root.innerHTML; 
+                 var text = getHtmlText();
                  if(text != tempText){
                      tempText = text;
                      if($kIsWeb) {
@@ -1561,7 +1591,7 @@ window.addEventListener('touchmove', handleTouchMove, { passive: true });
                       key: 'Enter',
                       handler: () => {
                          if($kIsWeb) {
-                          OnEditingCompleted(quilleditor.root.innerHTML);
+                          OnEditingCompleted(getHtmlText());
                           } else {
                           OnEditingCompleted.postMessage(quilleditor.root.innerHTML);
                           }
@@ -1577,8 +1607,7 @@ window.addEventListener('touchmove', handleTouchMove, { passive: true });
               }
               Quill.register(Breaker);
 
-              class FileBoxBlot extends Embed {}
-              Quill.register(FileBoxBlot);
+              ${kIsWeb ? attachmentScript : ''}
               
             const Delta = Quill.import('delta');
             var quilleditor = new Quill('#editor', {
@@ -1610,6 +1639,7 @@ window.addEventListener('touchmove', handleTouchMove, { passive: true });
             
           
             const table = quilleditor.getModule('table');
+            if ($kIsWeb) installAttachments();
             enableEditor($isEnabled);
             bindEditorImgEventOnLoad();
             const resizeObserver = new ResizeObserver(scheduleLayout);
@@ -1709,7 +1739,11 @@ window.addEventListener('touchmove', handleTouchMove, { passive: true });
      
            
             function getHtmlText() {
-              return quilleditor.root.innerHTML;
+              return serializeEditor(quilleditor.root);
+            }
+
+            function serializeEditor(root) {
+              return $kIsWeb ? attachmentHtml(root) : root.innerHTML;
             }
  
             function getPlainText() {
@@ -1749,7 +1783,7 @@ window.addEventListener('touchmove', handleTouchMove, { passive: true });
               var tempContainer = document.createElement('div')
               var tempQuill = new Quill(tempContainer);
               tempQuill.setContents(selectedContent);
-              return tempContainer.querySelector('.ql-editor').innerHTML;
+              return serializeEditor(tempContainer.querySelector('.ql-editor'));
               }
               return '';
             }
@@ -1767,7 +1801,8 @@ window.addEventListener('touchmove', handleTouchMove, { passive: true });
             
             function setSelection(index, length) {
             try{
-              setTimeout(() => quilleditor.setSelection(index, length), 1);
+              if ($kIsWeb) quilleditor.setSelection(index, length);
+              else setTimeout(() => quilleditor.setSelection(index, length), 1);
               }catch(e){
                 console.log('setSelection', e);
               }
@@ -1782,7 +1817,8 @@ window.addEventListener('touchmove', handleTouchMove, { passive: true });
 
             function setDeltaContent(deltaMap) {
               closePanel();
-              quilleditor.setContents(JSON.parse(deltaMap));
+              const delta = JSON.parse(deltaMap);
+              quilleditor.setContents($kIsWeb ? attachmentDelta(delta) : delta);
               return '';
             }
             
@@ -1925,45 +1961,13 @@ window.addEventListener('touchmove', handleTouchMove, { passive: true });
             }
             
             
-            // 파일아이콘 삽입을 위한 테스트 코드 (개발중)..
-            function printLog() {
-                console.log('print log');
-                
-                const container = document.querySelector('#target'); // 넣을 위치
-                container.innerHTML += `
-                  <div>
-                    <div class="file-box"
-                         onclick="downloadFile('https://storage.googleapis.com/ijit-public-gcs/static/download.png', 'download.png')">
-                      <img src="https://storage.googleapis.com/ijit-public-gcs/static/download.png"
-                           alt="파일 아이콘"
-                           class="file-icon">
-                      <span class="file-name">download.png</span>
-                    </div>
-                  </div>
-                `;
-            }
-            
-            
-            function insertFileBox(src, name, index) {
-              console.log('insertFileBox.js');
-              console.log(src);
-              if (index == null) {
-                const range = quilleditor.getSelection(true);
-                if (!range) return '';
-                index = range.index;
-              }
-            
-              // quilleditor.insertEmbed(index, 'image', src);
-              quilleditor.insertEmbed(index, 'fileBox', { src, name }, 'user');
-              // 커서 파일 블록 뒤로 이동
-              // quilleditor.setSelection(index + 1, 0, 'silent');
-              return '';
-            }
 
-            
             function enableEditor(isEnabled, isEditor = editorMode) {
               editorMode = isEditor;
               quilleditor.enable(isEnabled && (editorMode || !$kIsWeb));
+              if ($kIsWeb) {
+                quilleditor.root.querySelectorAll(attachmentSelector).forEach(updateAttachmentRole);
+              }
               syncVideoButtons();
               scheduleLayout();
               return '';
@@ -2152,14 +2156,32 @@ class QuillEditorController {
     return await _editorKey?.currentState?._embedImage(imgSrc: imgSrc);
   }
 
-  ///
-  /// 커스텀: 파일 삽입
+  /// Inserts a one-unit inline embed at [index] or the last selection on Web.
+  /// [attachmentId] is an opaque identifier. Never pass a URL or a local path.
+  Future<void> insertAttachment({
+    required String attachmentId,
+    required String fileName,
+    int? fileSize,
+    int? index,
+  }) async {
+    if (!kIsWeb) throw UnsupportedError('Inline attachments require Flutter Web.');
+    await _editorKey?.currentState?._insertAttachment(attachmentId, fileName, fileSize, index);
+  }
+
+  /// IDs in document order, including duplicates.
+  Future<List<String>> getAttachmentIds() async {
+    if (!kIsWeb) return [];
+    return await _editorKey?.currentState?._getAttachmentIds() ?? [];
+  }
+
+  /// Legacy signature. Only opaque IDs are accepted as [src].
+  @Deprecated('Use insertAttachment with an attachmentId instead of a URL.')
   Future insertFile({
     required String src,
     required String name,
     int? index,
   }) async {
-    return await _editorKey?.currentState?._insertFileBoxToEditor(src: src, name: name, index: index);
+    if (kIsWeb) await insertAttachment(attachmentId: src, fileName: name, index: index);
   }
 
   /// [enableEditor] method is used to enable/ disable the editor,
@@ -2253,9 +2275,11 @@ class QuillEditorController {
     _editorLoadedController?.close();
   }
 
-  // A video-only post still has content even when it has no visible text.
+  // A post containing only an embed can have no visible text.
   static bool _isEmptyHtml(String text) {
-    if (kIsWeb && text.contains('<iframe class="ql-video')) return false;
+    if (kIsWeb && (text.contains('<iframe class="ql-video') || text.contains('<span class="ql-attachment"'))) {
+      return false;
+    }
     return text.replaceAll(RegExp(r'<[^>]*>|&[^;]+;'), ' ').trim().isEmpty;
   }
 
