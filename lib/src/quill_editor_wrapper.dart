@@ -55,6 +55,7 @@ class QuillHtmlEditor extends StatefulWidget {
     this.onClickImageInViewer,
     this.onAttachmentTap,
     this.downloadingAttachmentId,
+    this.uploadingAttachmentId,
     this.onAttachmentCancel,
     this.onAttachmentsChanged,
     this.verifiedAttachments = const {},
@@ -124,9 +125,15 @@ class QuillHtmlEditor extends StatefulWidget {
   /// Set to null when the host finishes or cancels the download.
   final String? downloadingAttachmentId;
 
+  /// Web editor only. Shows upload/scan progress for this opaque ID, including
+  /// draft IDs absent from [verifiedAttachments]. The host clears it on completion.
+  final String? uploadingAttachmentId;
+
   /// Requests cancellation without clearing [downloadingAttachmentId].
   /// Omit this callback to show progress without a cancel button.
   final ValueChanged<String>? onAttachmentCancel;
+
+  String? get _editorUploadId => isEditor ? uploadingAttachmentId : null;
 
   String? get _viewerDownloadId => isEditor ? null : downloadingAttachmentId;
   bool get _canCancelDownload => _viewerDownloadId != null && onAttachmentCancel != null;
@@ -260,6 +267,9 @@ class QuillHtmlEditorState extends State<QuillHtmlEditor> {
       if (oldWidget._viewerDownloadId != widget._viewerDownloadId ||
           oldWidget._canCancelDownload != widget._canCancelDownload) {
         _updateAttachmentDownload();
+      }
+      if (oldWidget._editorUploadId != widget._editorUploadId) {
+        _updateAttachmentUpload();
       }
     }
   }
@@ -547,6 +557,10 @@ class QuillHtmlEditorState extends State<QuillHtmlEditor> {
         await _updateAttachmentDownload();
         if (!mounted) return;
       }
+      if (kIsWeb && widget._editorUploadId != null) {
+        await _updateAttachmentUpload();
+        if (!mounted) return;
+      }
       if (widget.text != null) {
         await _setHtmlTextToEditor(htmlText: widget.text!);
         if (!mounted) return;
@@ -631,6 +645,10 @@ class QuillHtmlEditorState extends State<QuillHtmlEditor> {
       (id, info) => MapEntry(id, {'name': info.fileName, 'size': info.fileSize}),
     );
     await _webviewController.callJsMethod('setAttachmentMetadata', [jsonEncode(metadata)]);
+  }
+
+  Future<void> _updateAttachmentUpload() async {
+    await _webviewController.callJsMethod('setUploadingAttachmentId', [widget._editorUploadId]);
   }
 
   Future<void> _updateAttachmentDownload() async {

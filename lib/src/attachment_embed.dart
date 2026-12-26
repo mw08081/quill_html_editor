@@ -107,10 +107,26 @@ const attachmentScript = r'''
 const attachmentSelector = 'span.ql-attachment';
 let verifiedAttachments = new Map();
 let downloadingAttachmentId = null;
+let uploadingAttachmentId = null;
 let canCancelDownload = false;
 
 function isDownloadingAttachment(id) {
   return !editorMode && id === downloadingAttachmentId && verifiedAttachments.has(id);
+}
+
+function isUploadingAttachment(id) {
+  return editorMode && id === uploadingAttachmentId;
+}
+
+function setUploadingAttachmentId(id) {
+  const previous = uploadingAttachmentId;
+  uploadingAttachmentId = id;
+  for (const node of quilleditor.root.querySelectorAll(attachmentSelector)) {
+    const current = node.dataset.attachmentId;
+    if (current === previous || current === id) {
+      renderAttachment(node, Quill.find(node).contentNode);
+    }
+  }
 }
 
 function attachmentValue(input) {
@@ -185,6 +201,7 @@ function renderAttachment(node, content) {
   const stored = storedAttachment(node);
   const { name, size } = verifiedAttachments.get(stored.id) || stored;
   const downloading = isDownloadingAttachment(stored.id);
+  const uploading = isUploadingAttachment(stored.id);
   const hadFocus = node.contains(document.activeElement);
   const info = document.createElement('span');
   info.className = 'attachment-info';
@@ -201,11 +218,11 @@ function renderAttachment(node, content) {
     label.append(extension);
   }
   info.append(label);
-  if (downloading) {
+  if (downloading || uploading) {
     const progress = document.createElement('span');
     progress.className = 'attachment-progress';
     progress.setAttribute('role', 'progressbar');
-    progress.setAttribute('aria-label', name + ' 다운로드');
+    progress.setAttribute('aria-label', name + (uploading ? ' 업로드 및 검사' : ' 다운로드'));
     info.append(progress);
   } else if (size != null) {
     const caption = document.createElement('span');
