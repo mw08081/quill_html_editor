@@ -678,7 +678,6 @@ class ToolBarState extends State<ToolBar> {
                 controller: widget.controller,
                 type: UrlInputType.hyperlink,
                 onSubmit: (v) {
-                  print(v);
                   widget.controller.setFormat(format: 'link', value: v);
                 },
               ),
@@ -1667,7 +1666,7 @@ enum ToolBarStyle {
 
   size("글자 크기"),
 
-  /// [link] sets hyperlink to selected text
+  /// [link] inserts or edits a hyperlink at the selection.
 
   link("링크 첨부"),
 

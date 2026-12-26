@@ -67,6 +67,12 @@ class _InputUrlWidgetState extends State<InputUrlWidget> {
 
   Widget getWidgetByPlatform(BuildContext context) {
     if (kIsWeb) {
+      if (widget.type == UrlInputType.hyperlink) {
+        return InkWell(
+          onTap: widget.controller.editLink,
+          child: widget.iconWidget,
+        );
+      }
       SelectionModel? selectionMap;
       return ElTooltip(
         onTap: () async {

@@ -7,9 +7,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:quill_html_editor/quill_html_editor.dart';
 import 'package:quill_html_editor/src/attachment_embed.dart';
+import 'package:quill_html_editor/src/link_editor.dart';
 import 'package:quill_html_editor/src/utils/hex_color.dart';
 import 'package:quill_html_editor/src/utils/string_util.dart';
 import 'package:quill_html_editor/src/widgets/edit_table_drop_down.dart';
+import 'package:quill_html_editor/src/widgets/link_dialog.dart';
 import 'package:quill_html_editor/src/widgets/webviewx/src/webviewx_plus.dart';
 
 /// A typedef representing a loading builder function.
@@ -1531,7 +1533,6 @@ window.addEventListener('touchmove', handleTouchMove, { passive: true });
              }
 
              static sanitize(value) {
-               // Link.sanitize below is permissive. Never use script/data URLs as players.
                try {
                  const url = new URL(value, document.baseURI);
                  if (typeof value === 'string' && value.trim() &&
@@ -1553,13 +1554,7 @@ window.addEventListener('touchmove', handleTouchMove, { passive: true });
            }
            if ($kIsWeb) Quill.register(ResponsiveVideo, true);
 
-           //// to accept all link formats 
-           var Link = Quill.import('formats/link');
-              Link.sanitize = function(url) {
-                // modify url if desired
-                return url;
-              }
-             Quill.register(Link, true);
+           ${kIsWeb ? linkEditorScript : ''}
            
             /// quill custom font import
             var FontStyle = Quill.import('attributors/class/font');
@@ -1651,6 +1646,8 @@ window.addEventListener('touchmove', handleTouchMove, { passive: true });
             
             let editorLoaded = false;
             quilleditor.on('editor-change', function(eventName, ...args) {
+             // A replacement document invalidates any range saved by an open dialog.
+             if ($kIsWeb && eventName === 'text-change') pendingLink = null;
       
              if (!editorLoaded) {
                 if($kIsWeb) {
@@ -1743,6 +1740,11 @@ window.addEventListener('touchmove', handleTouchMove, { passive: true });
             }
 
             function serializeEditor(root) {
+              // Quill uses a temporary cursor blot to end the link before typing.
+              if ($kIsWeb && root.querySelector('.ql-cursor')) {
+                root = root.cloneNode(true);
+                root.querySelectorAll('.ql-cursor').forEach(cursor => cursor.remove());
+              }
               return $kIsWeb ? attachmentHtml(root) : root.innerHTML;
             }
  
@@ -2224,6 +2226,27 @@ class QuillEditorController {
   ///  [unFocus] method is to un focus the editor
   void unFocus() async {
     await _editorKey?.currentState?._unFocus();
+  }
+
+  /// Opens the Web toolbar's link dialog at the current editor selection.
+  Future<void> editLink() async {
+    final editor = _editorKey?.currentState;
+    if (!kIsWeb || editor == null || !editor._editorLoaded || !editor.widget.isEditor || !editor.isEnabled) {
+      return;
+    }
+
+    final webView = editor._webviewController;
+    final data = await webView.callJsMethod('beginLinkEdit', []);
+    if (data == null || !editor.mounted) return;
+    LinkDialogResult? result;
+    try {
+      final selection = jsonDecode(data);
+      result = await showLinkDialog(editor.context, text: selection['text'], url: selection['url']);
+    } finally {
+      if (editor.mounted && editor._webviewController == webView) {
+        await webView.callJsMethod('finishLinkEdit', [result?.text, result?.url]);
+      }
+    }
   }
 
   ///[setFormat]  sets the format to editor either by selection or by cursor position
