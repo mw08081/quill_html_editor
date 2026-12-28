@@ -906,7 +906,7 @@ class QuillHtmlEditorState extends State<QuillHtmlEditor> {
 
          img {
             display: inline-block;
-            width: 100%
+            width: 100%;
             max-width: 100%;
             height: auto;
             border-radius: 10px;
